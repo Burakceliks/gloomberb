@@ -1,0 +1,73 @@
+name: Windows TV playback QA
+
+on:
+  push:
+    branches: [qa/windows-tv-playback]
+
+permissions:
+  contents: read
+
+env:
+  GLOOMBERB_NO_TELEMETRY: "1"
+  DO_NOT_TRACK: "1"
+
+jobs:
+  tv:
+    name: Live TV on Windows x64 CEF
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the candidate tree
+        shell: pwsh
+        run: |
+          $Candidate = git rev-parse HEAD^1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git diff --exit-code $Candidate HEAD -- . ':(exclude).github/workflows/windows-tv-playback-qa.yml' ':(exclude)scripts/windows-desktop-check/tv-live.ts'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "TV_QA_CANDIDATE=$Candidate" >> $env:GITHUB_ENV
+          Write-Host "Production tree matches $Candidate"
+      - uses: ./.github/actions/setup-bun
+        with:
+          desktop: "true"
+      - name: Build the Windows package
+        shell: pwsh
+        run: ./scripts/build-windows-desktop-package.ps1
+      - uses: ./.github/actions/inno-setup
+      - name: Build the installer
+        shell: pwsh
+        run: ./scripts/build-windows-installer.ps1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: gloom-sh/gloom-tv
+          ref: d8818b75d47d0fe13e1203c0c1b6f0d27b325ca5
+          path: tv-source
+          persist-credentials: false
+      - name: Install locked TV dependencies
+        working-directory: tv-source
+        shell: pwsh
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install into the smoke directory
+        shell: pwsh
+        run: |
+          $App = Join-Path $env:RUNNER_TEMP 'Gloom TV smoke'
+          bun scripts/windows-desktop-check/check.ts install --installer artifacts/stable-win-x64-GloomSetup.exe --dir $App
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          bun scripts/windows-desktop-check/check.ts enable-devtools --app $App
+          exit $LASTEXITCODE
+      - name: Open and sample the live TV pane
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $App = Join-Path $env:RUNNER_TEMP 'Gloom TV smoke'
+          bun scripts/windows-desktop-check/tv-live.ts $App tv-source tv-evidence
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: tv-windows-x64-live
+          path: tv-evidence
+          retention-days: 5
